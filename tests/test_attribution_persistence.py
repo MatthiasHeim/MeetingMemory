@@ -40,12 +40,36 @@ def test_held_source_does_not_publish_inferred_people_or_launch_actions(tmp_path
     path = tmp_path / "held.json"; path.write_text(json.dumps(data))
     watcher = tw.TranscribeWatcher.__new__(tw.TranscribeWatcher)
     watcher.logger = MagicMock(); watcher._trigger_claude = MagicMock()
-    assert watcher._trigger_claude_if_attributed(path, 123) is False
-    watcher._trigger_claude.assert_not_called()
+    # A hold no longer blocks the follow-up: it starts the restricted pass.
+    assert watcher._trigger_claude_if_attributed(path, 123) is True
+    watcher._trigger_claude.assert_called_once()
+    assert watcher._trigger_claude.call_args.kwargs["attribution_held"] is True
+    watcher._trigger_claude.reset_mock()
     data["_meta"]["speaker_attribution"]["speaker_dependent_actions"] = "require_turn_evidence"
     path.write_text(json.dumps(data))
     assert watcher._trigger_claude_if_attributed(path, 123) is True
     watcher._trigger_claude.assert_called_once()
+    assert "attribution_held" not in watcher._trigger_claude.call_args.kwargs
+
+
+def test_no_speech_hold_starts_nothing(tmp_path):
+    import transcribe_watcher as tw
+    data = {"_meta": {"speaker_attribution": {"speaker_dependent_actions": "hold", "status": "no_speech"}}}
+    path = tmp_path / "silent.json"; path.write_text(json.dumps(data))
+    watcher = tw.TranscribeWatcher.__new__(tw.TranscribeWatcher)
+    watcher.logger = MagicMock(); watcher._trigger_claude = MagicMock()
+    assert watcher._trigger_claude_if_attributed(path, 124) is False
+    watcher._trigger_claude.assert_not_called()
+
+
+def test_held_prompt_keeps_the_limits_and_asks_for_the_followup():
+    from attribution_gate import allows_held_followup, held_followup_prompt_suffix
+    assert allows_held_followup({"speaker_dependent_actions": "hold", "status": "needs_review"})
+    assert not allows_held_followup({"speaker_dependent_actions": "require_turn_evidence"})
+    assert not allows_held_followup(None)
+    text = held_followup_prompt_suffix()
+    assert "--attribution-held" in text and "never send" in text
+    assert "no named CRM" in text
 
 
 def test_hold_is_seeded_atomically_even_if_later_enrichment_fails(tmp_path, monkeypatch):
