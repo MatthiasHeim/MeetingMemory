@@ -35,7 +35,9 @@ from attribution_gate import (
     apply_calendar_bind_to_attribution,
     allows_claude_trigger,
     calendar_bind_ambiguous,
+    allows_held_followup,
     claude_prompt_suffix,
+    held_followup_prompt_suffix,
     gate as attribution_gate,
     safe_calendar_publication,
     safe_enrichment,
@@ -1844,9 +1846,11 @@ class TranscribeWatcher:
             return False
 
     def _trigger_claude_if_attributed(self, json_path: Path, source_id=None):
-        """Start /meeting-actions only when the gate allows a Claude pass.
+        """Start /meeting-actions; the gate decides in which mode.
 
-        Incomplete acoustic/semantic attribution still holds entirely.
+        Incomplete acoustic/semantic attribution runs the held pass: content-only
+        insights, the host's own commitments and the follow-up draft. Named
+        claims about other people wait for the speaker review.
         A calendar collision is resolve_then_extract: Claude may pick
         event_id or unknown from the persisted roster, then extract only
         after a high-confidence bind. Named commitments stay blocked.
@@ -1854,10 +1858,20 @@ class TranscribeWatcher:
         try:
             decision = attribution_gate(json.loads(json_path.read_text()))
         except (OSError, ValueError):
-            decision = {"speaker_dependent_actions": "hold"}
-        if not allows_claude_trigger(decision):
-            self.logger.warning("Attribution pending: source retained; insights/actions/drafts held for review")
+            # No readable transcript: nothing a follow-up pass could work from.
+            self.logger.warning("Transcript unreadable: source retained; follow-up not started")
             return False
+        if not allows_claude_trigger(decision):
+            if not allows_held_followup(decision):
+                self.logger.warning("No speech: source retained; nothing to follow up")
+                return False
+            self.logger.warning(
+                "Attribution pending: starting the held follow-up pass "
+                "(content-only insights, host commitments, follow-up draft; "
+                "named claims about others stay held for review)"
+            )
+            self._trigger_claude(json_path, source_id=source_id, attribution_held=True)
+            return True
         resolve_calendar = decision["speaker_dependent_actions"] == RESOLVE_THEN_EXTRACT
         if resolve_calendar:
             self.logger.info(
@@ -3211,7 +3225,7 @@ class TranscribeWatcher:
             self.logger.warning(f"Telegram give-up alert failed: {e}")
 
     def _trigger_claude(self, transcript_path: Path, source_id: Optional[int] = None,
-                       resolve_calendar: bool = False):
+                       resolve_calendar: bool = False, attribution_held: bool = False):
         """Fire-and-forget headless Claude session to process transcript.
 
         If source_id is provided, it is passed to /meeting-actions as a
@@ -3222,6 +3236,9 @@ class TranscribeWatcher:
 
         resolve_calendar appends Step 0 instructions so the same pass
         disambiguates an ambiguous calendar roster before extraction.
+
+        attribution_held appends the held-mode instructions: the speaker hold
+        limits named claims about other people, it does not stop the follow-up.
         """
         claude_config = self.config.get('claude_trigger', {})
         if not claude_config.get('enabled', False):
@@ -3241,6 +3258,9 @@ class TranscribeWatcher:
         if resolve_calendar:
             apply_cli = str(Path(__file__).resolve().parent / "apply_calendar_candidate.py")
             suffix = claude_prompt_suffix(source_id, apply_cli)
+            prompt += "\n" + suffix
+        elif attribution_held:
+            suffix = held_followup_prompt_suffix()
             prompt += "\n" + suffix
 
         # Hand-off first, in both modes: the follow-up job reads this record.

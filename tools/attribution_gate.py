@@ -34,6 +34,26 @@ CALENDAR IDENTITY IS AMBIGUOUS (match_count > 1). This is Step 0 of
 """
 
 
+HELD_FOLLOWUP_PROMPT = """
+SPEAKER ATTRIBUTION IS HELD for this meeting (speaker_dependent_actions: hold).
+The hold limits what may be written about OTHER people. It does not stop the
+follow-up. Run /meeting-actions in held mode:
+
+1. Step 1a applies as written: content-only extraction, other speakers are
+   "an unidentified participant", no named CRM / ClientContext claims and no
+   identity writeback. Leave the speaker review queue as it is.
+2. Step 5 with --attribution-held. Matthias's own commitments and decisions
+   are never held: record them.
+3. Step 6 still runs when Matthias promised to send or do something and the
+   calendar invite names the recipients without ambiguity (one matched event).
+   Do the work an agent can do from the available context first (write the
+   document, template, summary or link list he promised) and attach it to the
+   one Gmail draft; anything you cannot produce becomes a Linear ticket.
+   Draft only, never send. Say in the run summary that the draft was written
+   under a speaker hold.
+"""
+
+
 def calendar_search_of(data: dict) -> dict:
     """Find calendar_search on a transcript, attribution report, or cal_match."""
     if not isinstance(data, dict):
@@ -108,6 +128,22 @@ def allows_claude_trigger(decision: dict | None) -> bool:
     return (decision or {}).get("speaker_dependent_actions") in (
         REQUIRE_TURN_EVIDENCE, RESOLVE_THEN_EXTRACT,
     )
+
+
+def allows_held_followup(decision: dict | None) -> bool:
+    """A speaker hold still gets a restricted follow-up pass.
+
+    The hold blocks named claims about other people, not the meeting's
+    follow-up: the host's own commitments are attributable and the draft is
+    reviewed before it is sent. No speech means there is nothing to follow up.
+    """
+    decision = decision or {}
+    return (decision.get("speaker_dependent_actions") == HOLD
+            and decision.get("status") != "no_speech")
+
+
+def held_followup_prompt_suffix() -> str:
+    return HELD_FOLLOWUP_PROMPT
 
 
 def claude_prompt_suffix(source_id, apply_cli: str) -> str:
