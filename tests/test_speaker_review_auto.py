@@ -401,3 +401,35 @@ def test_same_answer_counts_new_that_became_the_crm_contact():
 def test_thresholds_live_in_one_place():
     assert set(AUTO_CONFIRM) >= {"minor_max_share", "minor_max_lines", "nonparticipant_max_share",
                                  "min_total_lines", "require_self", "eligible_policies"}
+
+
+def _transcript_1601(ich_live=True) -> str:
+    """Meeting 1601 shape: live-sidecar 'Ich' lines (own mic) plus a final transcript."""
+    ich = _lines("Ich", 30, 0, ("[live] " if ich_live else "") + "Ja, das läuft gut bei uns.")
+    anna = _lines("anna", 40, 10, "That sounds really nice, I like the course.")
+    return "\n".join(ich + anna)
+
+
+def _proposals_1601():
+    anna = {"kind": "crm", "contact_id": 1300, "name": "Anna Korosadowicz", "company": "Lailix",
+            "email": "anna@lailix.test", "confidence": "high", "evidence": "x"}
+    ich = {"kind": "self", "name": "Matthias Heim", "confidence": "high", "evidence": "x"}
+    return {"Ich": ich, "anna": anna}
+
+
+def test_1601_live_mic_label_is_host_evidence():
+    t = _transcript_1601()
+    d = auto_confirm_decision(label_stats(t), _proposals_1601(), transcript=t, voice_log=None,
+                              system_track=None, attendee_emails={"anna@lailix.test"},
+                              calendar_authoritative=True, gate_policy="hold")
+    assert d["auto"], d["reasons"]
+    assert any("own-mic channel" in e for e in d["evidence"]["Ich"])
+
+
+def test_ich_label_from_final_transcript_is_not_live_mic_evidence():
+    t = _transcript_1601(ich_live=False)
+    d = auto_confirm_decision(label_stats(t), _proposals_1601(), transcript=t, voice_log=None,
+                              system_track=None, attendee_emails={"anna@lailix.test"},
+                              calendar_authoritative=True, gate_policy="hold")
+    assert not d["auto"]
+    assert any("'Ich'" in r and "no host-channel or voice evidence" in r for r in d["reasons"])
