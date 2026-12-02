@@ -155,6 +155,12 @@ class _PanelTarget(NSObject):
     def startClaude_(self, _sender):
         self.panel.start_claude()
 
+    def saveNote_(self, _sender):
+        self.panel.save_note()
+
+    def takeScreenshot_(self, _sender):
+        self.panel.take_screenshot()
+
     def toggleRecording_(self, _sender):
         self.panel.toggle_recording()
 
@@ -192,6 +198,7 @@ KIND_LABELS = {"request": "ANFRAGE", "decision": "ENTSCHEIDUNG", "action": "NÄC
 KIND_COLORS = {"request": "3A5D7C", "decision": "7A5A12", "action": "2F6B4F"}
 # View-specific names of the quiet text above the list.
 CARDS_LABELS = {"ambient": "THEMEN BISHER", "internal": "ALLE KARTEN"}
+NOTE_PLACEHOLDER = "Notiz oder Link, Enter speichert"
 RECORDING_LABELS = {"idle": "Bereit", "recording": "● Läuft", "stopped": "Beendet", "preview": "Vorschau"}
 
 
@@ -214,6 +221,8 @@ class LivePanel:
         self._on_copy_card = on_copy_card
         self._on_toggle_recording = on_toggle_recording
         self._on_speakers = None
+        self._on_note = None
+        self._on_screenshot = None
         self._speakers_text = ""
         self._cards: tuple[LiveCard, ...] = ()
         self.audience = "client"
@@ -238,6 +247,7 @@ class LivePanel:
         self.status_field = None
         self.topic_field = None
         self.speakers_field = None
+        self.note_field = None
         self._speakers_unconfirmed = False
         self._target = None
         self._card_rows = []
@@ -406,6 +416,14 @@ class LivePanel:
         self.topic_field.setFont_(_font(13))
         self.topic_field.setToolTip_("Kopiert passende Stellen aus dem Transkript dieser Aufnahme.")
         self._clip_button = self._button("Auszug kopieren", "copyClip:", "Sucht passende Textstellen zu deinem Thema und kopiert sie.")
+        self.note_field = A.NSTextField.alloc().initWithFrame_(NSMakeRect(0, 0, 200, 28))
+        self.note_field.setPlaceholderString_(NOTE_PLACEHOLDER)
+        self.note_field.setFont_(_font(13))
+        self.note_field.cell().setSendsActionOnEndEditing_(False)
+        self.note_field.setTarget_(self._target)
+        self.note_field.setAction_("saveNote:")
+        self.note_field.setToolTip_("Notiz oder geteilter Link zur laufenden Aufnahme. Enter speichert sie mit Zeitstempel im Transkript.")
+        self._shot_button = self._button("Screenshot", "takeScreenshot:", "Bereich aufnehmen (Leertaste: Fenster, Esc: abbrechen). Kommt mit Zeitstempel und Beschreibung ins Transkript.")
         self._record_button = self._button("Start", "toggleRecording:", "Start oder Stop ist immer eine ausdrückliche Aktion. Vorher alle Beteiligten informieren.")
         self._marker_button = A.NSButton.alloc().initWithFrame_(NSMakeRect(0, 0, 190, 32))
         self._marker_button.setBordered_(False)
@@ -429,7 +447,7 @@ class LivePanel:
                      self.cards_scroll, self._help_scroll, self.status_field, self._speakers_label, self.speakers_field,
                      self._topic_label, self.topic_field, self._clip_button, self._record_button,
                      self._ctx_label, self._ctx_range, self._ctx_copy, self._ctx_claude, self._marker_button,
-                     *self._jump_buttons.values()):
+                     self.note_field, self._shot_button, *self._jump_buttons.values()):
             self._surface.addSubview_(view)
         # Which views belong to which named control (see panel_layout.visible_controls).
         self._control_views = {
@@ -441,7 +459,8 @@ class LivePanel:
             "topic": (self.topic_field,), "topic_label": (self._topic_label,), "clip": (self._clip_button,),
             "status": (self.status_field,), "rail": (self._rail,),
             "ctx_label": (self._ctx_label,), "ctx_range": (self._ctx_range,), "ctx_copy": (self._ctx_copy,),
-            "ctx_claude": (self._ctx_claude,), "marker": (self._marker_button,)}
+            "ctx_claude": (self._ctx_claude,), "marker": (self._marker_button,),
+            "note": (self.note_field,), "shot": (self._shot_button,)}
         self._built = True
         self._observe_all()
         self._layout()
@@ -598,6 +617,7 @@ class LivePanel:
         self._expanded_keys.clear()
         self._highlighted_key = None
         self._on_speakers = None
+        self.set_attachment_callbacks(None, None)
         self._speakers_unconfirmed = False
         self.set_speakers("")
         self.apply_update((), (), "")
@@ -668,6 +688,55 @@ class LivePanel:
                 message = "Claude nicht gestartet."
             self._set_notice(message)
         threading.Thread(target=work, name="meeting-sidecar-live-claude", daemon=True).start()
+
+    # ---- notes and screenshots ------------------------------------------------
+
+    def set_attachment_callbacks(self, on_note, on_screenshot) -> None:
+        """Both None outside a recording. ``on_note(text)`` returns the notice to show;
+        ``on_screenshot()`` starts the capture and reports back through ``attachment_saved``."""
+        self._on_note, self._on_screenshot = on_note, on_screenshot
+        self.set_attachment_count(0, 0)
+
+    def set_attachment_count(self, notes: int, shots: int) -> None:
+        def update():
+            if self.note_field is None:
+                return
+            parts = [f"{notes} Notiz{'en' if notes != 1 else ''}" if notes else "",
+                     f"{shots} Screenshot{'s' if shots != 1 else ''}" if shots else ""]
+            saved = " · ".join(p for p in parts if p)
+            self.note_field.setPlaceholderString_(f"{NOTE_PLACEHOLDER} ({saved} gespeichert)" if saved else NOTE_PLACEHOLDER)
+        if self._built:
+            _dispatch_main(update)
+
+    def save_note(self) -> None:
+        if self.note_field is None:
+            return
+        text = str(self.note_field.stringValue() or "").strip()
+        if not text:
+            return
+        if self._on_note is None:
+            self._set_notice("Notizen gehen nur während einer Aufnahme.")
+            return
+        try:
+            notice = self._on_note(text)
+        except Exception as exc:
+            self._set_notice(f"Notiz nicht gespeichert: {exc}")
+            return
+        self.note_field.setStringValue_("")
+        self._set_notice(notice or "Notiz gespeichert.")
+
+    def take_screenshot(self) -> None:
+        if self._on_screenshot is None:
+            self._set_notice("Screenshots gehen nur während einer Aufnahme.")
+            return
+        try:
+            self._on_screenshot()
+        except Exception as exc:
+            self._set_notice(f"Screenshot fehlgeschlagen: {exc}")
+
+    def attachment_saved(self, notice: str) -> None:
+        """Called from the capture worker."""
+        self._set_notice(notice)
 
     def set_speakers_callback(self, callback) -> None:
         self._on_speakers = callback

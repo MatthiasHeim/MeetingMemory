@@ -1743,6 +1743,12 @@ class TranscribeWatcher:
                 result.parsed_response,
                 getattr(self, "_applied_channel_alignment_lag_seconds", None),
             )
+            # Step 4c0: notes, links and screenshots from the recording. They
+            # reach sources.content_text through meeting_attachments.transcript_text.
+            attachments = self._bundle_attachments(
+                audio_file, audio_duration, (result.parsed_response or {}).get("language"))
+            if attachments:
+                output_payload = dict(output_payload, attachments=attachments)
             with open(json_path, 'w', encoding='utf-8') as f:
                 json.dump(output_payload, f, indent=2, ensure_ascii=False)
             self.logger.info(f"Saved result to: {json_path.name}")
@@ -3142,6 +3148,67 @@ class TranscribeWatcher:
         )
         self._notify_telegram_partial(audio_file, best_validation)
         return best_result, best_validation, True
+
+    def _bundle_attachments(self, audio_file: Path, audio_duration: float,
+                            language: Optional[str]) -> Optional[dict]:
+        """Notes and screenshots for this recording, or None. Never raises.
+
+        Copies in the macOS screenshots taken while it ran, describes every
+        screenshot once (cached in the manifest), and returns the bundle the
+        transcript JSON stores under ``attachments``.
+        """
+        try:
+            import meeting_attachments as ma
+
+            stem = Path(audio_file).stem
+            root = getattr(self, "recordings_dir", None)
+            if (self.config.get("attachments") or {}).get("collect_system_screenshots", True):
+                try:
+                    start, end = ma.recording_window(stem, audio_duration)
+                except ValueError:
+                    start = end = None
+                if start is not None:
+                    added = ma.collect_system_screenshots(stem, start, end, recordings_root=root)
+                    if added:
+                        self.logger.info(f"Attached {len(added)} screenshot(s) taken during the recording")
+            if ma.load_manifest(stem, root)["items"]:
+                described = ma.describe_screenshots(
+                    stem, lambda path: self._describe_screenshot(path, language), recordings_root=root)
+                if described:
+                    self.logger.info(f"Described {described} screenshot(s)")
+            attachments = ma.bundle(stem, root)
+            if attachments:
+                kinds = [item.get("kind") for item in attachments["items"]]
+                self.logger.info(
+                    f"Bundled {kinds.count('note')} note(s) and {kinds.count('screenshot')} "
+                    f"screenshot(s) with the transcript")
+            return attachments
+        except Exception as exc:
+            self.logger.warning(f"Attachment bundling failed: {exc}")
+            return None
+
+    def _describe_screenshot(self, path: Path, language: Optional[str]) -> str:
+        """One short Gemini description per screenshot, in the meeting's language."""
+        processor = getattr(self, "gemini_processor", None)
+        client = getattr(processor, "client", None)
+        if client is None or not Path(path).is_file():
+            return ""
+        from google.genai import types
+
+        suffix = Path(path).suffix.lower()
+        mime = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".heic": "image/heic",
+                ".tiff": "image/tiff"}.get(suffix, "image/png")
+        lang = "English" if (language or "").lower().startswith("en") else "Deutsch"
+        prompt = (
+            "This screenshot was taken during a meeting. In 1-3 sentences, say what it shows "
+            "and quote important visible text verbatim (titles, names, numbers, URLs). "
+            f"No preamble. Answer in {lang}."
+        )
+        response = client.models.generate_content(
+            model=getattr(self, "_gemini_model_short", None) or "gemini-3.8-flash",
+            contents=[types.Part.from_bytes(data=Path(path).read_bytes(), mime_type=mime), prompt],
+        )
+        return (getattr(response, "text", "") or "").strip()[:800]
 
     def _fill_partial_from_live(self, audio_file: Path, result, audio_duration: float):
         """Insert saved live lines into gaps. Never raises; complete results are not passed here."""

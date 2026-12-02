@@ -105,7 +105,12 @@ def _read_transcript(transcript_path: str) -> str:
         try:
             data = json.loads(raw)
             if isinstance(data, dict) and 'transcript' in data:
-                return str(data['transcript'])
+                # Notes and screenshots from the recording ride along at the end.
+                try:
+                    from meeting_attachments import transcript_text
+                except ImportError:
+                    return str(data['transcript'])
+                return transcript_text(data)
             return json.dumps(data, ensure_ascii=False)
         except json.JSONDecodeError:
             return raw

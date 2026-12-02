@@ -34,7 +34,7 @@ METRICS = {
 # What each view shows. A name missing here is hidden (fail closed).
 # The transcript, with its copy button, is visible in every view.
 _BASE = frozenset({"window_mode", "state", "record", "cards", "marker", "jump",
-                   "transcript", "transcript_label", "copy_transcript"})
+                   "transcript", "transcript_label", "copy_transcript", "note", "shot"})
 MEETING_CONTROLS = _BASE
 AMBIENT_CONTROLS = _BASE | {"cards_label", "status", "ctx_label", "ctx_range", "ctx_copy", "ctx_claude"}
 INTERNAL_CONTROLS = _BASE | {"cards_label", "audience", "help", "speakers", "topic", "clip", "status"}
@@ -144,9 +144,26 @@ def _marker(rects, x, w, y):
     rects["marker"] = (x + (w - MARKER_SIZE[0]) / 2, y, *MARKER_SIZE)
 
 
+# Bottom bar in every view: notes/link field and the Screenshot button.
+ATTACH_BAR = {"narrow": 44.0, "wide": 44.0, "fullscreen": 60.0}
+
+
 def view_layout(view: str, width: float, height: float, *, fullscreen: bool = False) -> dict:
     """Rects for every control of the view. Narrow window = one column, wide = columns,
-    native full screen = its own roomier layout."""
+    native full screen = its own roomier layout. The attachment bar sits below all of it."""
+    mode = panel_mode(width, height, fullscreen=fullscreen)
+    m, bar = METRICS[mode], ATTACH_BAR[mode]
+    rects = {name: (x, y + bar, w, h) for name, (x, y, w, h)
+             in _body_layout(view, width, height - bar, fullscreen=fullscreen).items()}
+    pad, bh = m["pad"], m["button"]
+    shot_w = 150.0 if mode == "fullscreen" else 110.0
+    y = bar - bh - 4.0
+    rects["note"] = (pad, y, width - 2 * pad - shot_w - 8, bh)
+    rects["shot"] = (width - pad - shot_w, y, shot_w, bh)
+    return rects
+
+
+def _body_layout(view: str, width: float, height: float, *, fullscreen: bool = False) -> dict:
     view = normalize_view(view)
     mode = panel_mode(width, height, fullscreen=fullscreen)
     m = METRICS[mode]
@@ -317,6 +334,11 @@ PANEL_HELP = (
     "Am besten vor dem Stoppen eintragen.\n\n"
     "Transkript kopieren\n"
     "Kopiert das ganze bisherige Transkript dieser Aufnahme, während und nach der Aufnahme.\n\n"
+    "Notizen und Screenshots\n"
+    "Unten in jeder Ansicht: eine Notiz oder einen geteilten Link eintippen, Enter speichert sie mit der aktuellen Zeit. "
+    "«Screenshot» nimmt einen Bereich auf (Leertaste wählt ein Fenster, Esc bricht ab). "
+    "Normale macOS-Screenshots (⇧⌘3/4/5) während der Aufnahme kommen automatisch dazu. "
+    "Alles landet mit Zeitstempel und Bildbeschreibung am Ende des Transkripts.\n\n"
     "Themenauszug (Intern)\n"
     "Das Themenfeld und «Auszug kopieren» kopieren passende Textstellen der laufenden Aufnahme. "
     "«Themenauszug kopieren …» im Menü wählt ein gespeichertes Transkript.\n\n"
@@ -338,6 +360,7 @@ MENU_HELP = {
     "start": "Startet Mikrofon und Systemton. Bitte informiere vorher alle Beteiligten.",
     "stop": "Beendet und speichert die laufende Aufnahme. Das Fenster und seine Texte bleiben erhalten.",
     "mark": "Merkt die aktuelle Stelle für eine diktierte Aufgabe. Nur während einer Aufnahme verfügbar.",
+    "screenshot": "Nimmt einen Screenshot (Bereich oder Fenster) zur laufenden Aufnahme auf. Er kommt mit Zeitstempel ins Transkript.",
     "clip": "Wählt ein gespeichertes Transkript und kopiert passende Stellen zu einem Thema. Während der Aufnahme ist das Themenfeld im Recorder-Fenster verfügbar.",
     "prompts": "Sucht diktierte Aufgaben in einem gespeicherten Transkript und lässt dich eine zum Kopieren auswählen. Nach der Aufnahme verfügbar.",
     "window": "Öffnet das Recorder-Fenster oder bringt dieselbe Aufnahme zurück. Startet keine Aufnahme.",
