@@ -1164,6 +1164,18 @@ def _default_runner() -> Callable[[str], str]:
 
 # ── Commands ─────────────────────────────────────────────────────────────────
 
+def attendee_email_set(emails: list[str], attendee_contacts: list[dict]) -> set[str]:
+    """Invite addresses plus every address of the CRM contacts they resolved to.
+
+    find_person --email also matches contacts.alt_emails, so a partner invited
+    on anna@lailix.com counts as on the invite under her primary CRM address too.
+    """
+    out = {e.casefold() for e in emails}
+    for c in attendee_contacts:
+        out.update(e.casefold() for e in (c.get("emails") or [c.get("email")]) if e)
+    return out
+
+
 def gather_context(src: dict, gem: dict, labels: list[dict],
                    find: Callable[..., list[dict]] = None) -> dict:
     """Everything propose and the auto rule look up: calendar attendees resolved
@@ -1203,7 +1215,7 @@ def gather_context(src: dict, gem: dict, labels: list[dict],
         rows += [r for r in find(lb["label"], "--limit", "5", "--threshold", "0.7") if r["id"] not in seen]
         candidates[lb["label"]] = rows[:8]
     return {"calendar": calendar, "attendees": attendees, "calendar_authoritative": authoritative,
-            "attendee_contacts": attendee_contacts, "attendee_emails": set(emails),
+            "attendee_contacts": attendee_contacts, "attendee_emails": attendee_email_set(emails, attendee_contacts),
             "involved_companies": involved, "company_people": company_people,
             "involved_people": involved_people, "candidates": candidates}
 

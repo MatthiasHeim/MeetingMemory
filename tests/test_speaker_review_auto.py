@@ -433,3 +433,10 @@ def test_ich_label_from_final_transcript_is_not_live_mic_evidence():
                               calendar_authoritative=True, gate_policy="hold")
     assert not d["auto"]
     assert any("'Ich'" in r and "no host-channel or voice evidence" in r for r in d["reasons"])
+
+
+def test_alt_email_on_invite_counts_for_the_primary_address():
+    anna = {"id": 1300, "email": "anna.k@gmail.test", "emails": ["anna.k@gmail.test", "anna@lailix.test"]}
+    got = sr.attendee_email_set(["anna@lailix.test"], [anna])
+    assert {"anna@lailix.test", "anna.k@gmail.test"} <= got
+    assert sr.attendee_email_set(["x@y.test"], []) == {"x@y.test"}
