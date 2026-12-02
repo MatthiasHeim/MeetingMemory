@@ -50,6 +50,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import re  # noqa: E402
 
+from meeting_attachments import transcript_text  # noqa: E402
+
 from speaker_reconcile import (  # noqa: E402
     _is_self_label,
     _label_pattern,
@@ -304,7 +306,7 @@ def apply(source_id: int, counterpart: dict, dry_run: bool = False) -> int:
                 """,
                 (
                     transcript_changed,
-                    gemini_dict.get("transcript") or "",
+                    transcript_text(gemini_dict),
                     participant_names,
                     json.dumps(new_details, ensure_ascii=False),
                     json.dumps(prl, ensure_ascii=False),

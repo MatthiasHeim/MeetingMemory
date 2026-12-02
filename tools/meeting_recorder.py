@@ -28,6 +28,8 @@ import sounddevice as sd
 import soundfile as sf
 import rumps
 
+import meeting_attachments
+
 from capture_provenance import archive_capture, merge_filter
 from mic_writer import (
     MIC_CHECKPOINT_SECONDS,
@@ -1145,6 +1147,7 @@ class MeetingRecorderApp(rumps.App):
         """Build the menu bar menu."""
         self._start_stop_item = rumps.MenuItem("Start Recording", callback=self.toggle_recording)
         self._prompt_mark_item = rumps.MenuItem("Prompt-Stelle markieren", callback=None)
+        self._screenshot_item = rumps.MenuItem("Screenshot zur Aufnahme", callback=None)
         self._clip_item = rumps.MenuItem("Themenauszug kopieren …", callback=self.copy_clip)
         self._prompts_item = rumps.MenuItem("Diktierte Aufgaben kopieren …", callback=self.copy_prompt)
         self._live_panel_item = rumps.MenuItem("Recorder-Fenster öffnen", callback=self.show_live_panel)
@@ -1154,6 +1157,7 @@ class MeetingRecorderApp(rumps.App):
         self.menu = [
             self._start_stop_item,
             self._prompt_mark_item,
+            self._screenshot_item,
             self._clip_item,
             self._prompts_item,
             self._live_panel_item,
@@ -1171,6 +1175,7 @@ class MeetingRecorderApp(rumps.App):
         self._sync_jev_menu_state()
         from sidecar.panel_layout import MENU_HELP, set_menu_help
         for name, key in (("_start_stop_item", "start"), ("_prompt_mark_item", "mark"),
+                          ("_screenshot_item", "screenshot"),
                           ("_clip_item", "clip"), ("_prompts_item", "prompts"),
                           ("_live_panel_item", "window"), ("_recorder_help_item", "help"),
                           ("_jev_pref_item", "decider"), ("_devices_item", "devices")):
@@ -1180,6 +1185,9 @@ class MeetingRecorderApp(rumps.App):
         """Enable marking only while there is a persisted recording identity."""
         if self._prompt_mark_item is not None:
             self._prompt_mark_item.set_callback(self.mark_prompt if available else None)
+        screenshot_item = getattr(self, "_screenshot_item", None)
+        if screenshot_item is not None:
+            screenshot_item.set_callback(self.capture_screenshot if available else None)
 
     def _install_prompt_mark_shortcut(self) -> None:
         """Install local + global monitors for the documented mark shortcut.
@@ -1463,6 +1471,8 @@ class MeetingRecorderApp(rumps.App):
                 self._live_session.start()
                 stem = self._recording_stem
                 self._live_session.panel.set_speakers_callback(lambda text: self._save_speakers(stem, text))
+                self._live_session.panel.set_attachment_callbacks(
+                    lambda text: self._add_note(stem, text), self.capture_screenshot)
             else:
                 self._live_session = factory(self)
                 start = getattr(self._live_session, "start", None)
@@ -1617,6 +1627,9 @@ class MeetingRecorderApp(rumps.App):
             except Exception as exc:
                 print(f"Live sidecar stop failed: {exc}", file=sys.stderr)
         output_file = self.recorder.stop()
+        panel = getattr(self, "_recorder_panel", None)
+        if panel is not None and hasattr(panel, "set_attachment_callbacks"):
+            panel.set_attachment_callbacks(None, None)
 
         # Calculate duration
         duration = ""
@@ -1678,6 +1691,60 @@ class MeetingRecorderApp(rumps.App):
             subtitle="Prompt markiert",
             message=f"Marke bei {format_timestamp(mark)} gespeichert.",
         )
+
+    # ---- notes and screenshots (meeting_attachments) ---------------------------
+
+    def _recording_offset(self, stem: str | None) -> float | None:
+        """Seconds since this recording started, or None when it is not the live one."""
+        started = getattr(self, "_recording_started_monotonic", None)
+        if (stem is None or stem != getattr(self, "_recording_stem", None) or started is None
+                or not self.recorder.is_recording):
+            return None
+        return max(0.0, time.monotonic() - started)
+
+    def _refresh_attachment_count(self, stem: str) -> None:
+        panel = getattr(self, "_recorder_panel", None)
+        if panel is None or not hasattr(panel, "set_attachment_count"):
+            return
+        try:
+            panel.set_attachment_count(*meeting_attachments.counts(stem, self.recordings_dir))
+        except Exception as exc:
+            print(f"Attachment count failed: {exc}", file=sys.stderr)
+
+    def _add_note(self, stem: str, text: str) -> str:
+        """Panel notes field. Raises when no recording runs; the panel shows the reason."""
+        at = self._recording_offset(stem)
+        if at is None:
+            raise RuntimeError("keine laufende Aufnahme")
+        item = meeting_attachments.add_note(stem, text, at, recordings_root=self.recordings_dir)
+        self._refresh_attachment_count(stem)
+        link = " mit Link" if item["urls"] else ""
+        return f"Notiz{link} bei {format_timestamp(at)} gespeichert."
+
+    def capture_screenshot(self, _sender=None) -> None:
+        """Menu item and panel button: interactive capture into the recording's folder."""
+        stem = getattr(self, "_recording_stem", None)
+        at = self._recording_offset(stem)
+        if at is None:
+            rumps.notification(title="MeetingRecorder", subtitle="Screenshot",
+                               message="Keine aktive Aufnahme.")
+            return
+        root = self.recordings_dir
+
+        def capture() -> None:
+            try:
+                item = meeting_attachments.capture_screenshot(stem, at, recordings_root=root)
+            except Exception as exc:
+                notice = f"Screenshot fehlgeschlagen: {exc}"
+            else:
+                notice = ("Screenshot abgebrochen." if item is None
+                          else f"Screenshot bei {format_timestamp(at)} gespeichert.")
+            panel = getattr(self, "_recorder_panel", None)
+            if panel is not None and hasattr(panel, "attachment_saved"):
+                panel.attachment_saved(notice)
+            self._refresh_attachment_count(stem)
+
+        self._start_sidecar_worker(name="meeting-screenshot", target=capture)
 
     def _dispatch_ui(self, callback) -> None:
         """Return worker results through AppKit's main run loop when available."""

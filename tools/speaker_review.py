@@ -73,6 +73,7 @@ from typing import Callable, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from meeting_attachments import transcript_text  # noqa: E402
 from speaker_coherence import claude_cli_runner, parse_lines  # noqa: E402
 from speaker_reconcile import (  # noqa: E402
     _is_self_label,
@@ -1568,7 +1569,7 @@ def confirm(source_id: int, mapping_raw: object, *, dry_run: bool = False, trigg
                        metadata = coalesce(metadata, '{}'::jsonb)
                                   || jsonb_build_object('speaker_attribution', %s::jsonb, 'speaker_review', %s::jsonb)
                    WHERE id = %s""",
-                (gem.get("transcript") or "", [d["name"] for d in details],
+                (transcript_text(gem), [d["name"] for d in details],
                  json.dumps(details, ensure_ascii=False), json.dumps(prl, ensure_ascii=False),
                  json.dumps(meta["speaker_attribution"], ensure_ascii=False),
                  json.dumps(review, ensure_ascii=False), source_id))
