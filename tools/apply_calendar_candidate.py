@@ -250,7 +250,9 @@ def _persist_bind(source_id: int, published: dict, details: list,
         calendar_event_id=published.get("calendar_event_id"),
         company=published.get("company"),
     )
-    transcript = gemini.get("transcript") or ""
+    from meeting_attachments import transcript_text
+
+    transcript = transcript_text(gemini) if gemini.get("transcript") else ""
     names = [p.get("name") for p in details if isinstance(p, dict) and p.get("name")]
     conn = _get_conn()
     try:
