@@ -868,8 +868,26 @@ def _channel_classes(system_track: Optional[dict], label: str) -> list[tuple[str
     return out
 
 
+# The live sidecar transcribes the local microphone (left channel) under this
+# label by construction (sidecar/live.py), so a label made only of `[live]`
+# lines with this name is the host's own mic, as physical as a system-track
+# measurement.
+LIVE_MIC_LABEL = "Ich"
+
+
+def live_mic_labels(transcript: str) -> set[str]:
+    """Labels that are the live sidecar's mic channel: every line `[live]`."""
+    seen: dict[str, bool] = {}
+    for ln in parse_lines(transcript or ""):
+        if ln["label"] != LIVE_MIC_LABEL:
+            continue
+        seen[ln["label"]] = seen.get(ln["label"], True) and ln["rest"].lstrip().startswith("[live]")
+    return {label for label, all_live in seen.items() if all_live}
+
+
 def self_evidence(label: str, *, self_label: bool, voice_log: Optional[dict],
-                  system_track: Optional[dict], rule: dict = AUTO_CONFIRM) -> tuple[list[str], list[str], list[str]]:
+                  system_track: Optional[dict], rule: dict = AUTO_CONFIRM,
+                  live_mic: bool = False) -> tuple[list[str], list[str], list[str]]:
     """(support, contradiction, note) that this label is Matthias, beyond the label text.
 
     Support: the system track measures the label as the host's own mic in a
@@ -880,6 +898,8 @@ def self_evidence(label: str, *, self_label: bool, voice_log: Optional[dict],
     it blocks only when nothing physical supports the label.
     """
     support, contra, note = [], [], []
+    if live_mic:
+        support.append("live recorder's own-mic channel (all lines [live] 'Ich')")
     for cls, win, share in _channel_classes(system_track, label):
         if cls == "host":
             support.append(f"host channel (window {win}, remote share {share:.2f})")
@@ -977,6 +997,7 @@ def auto_confirm_decision(labels: list[dict], proposals: dict[str, dict], *, tra
     if total < rule["min_total_lines"]:
         reasons.append(f"only {total} labelled lines (need {rule['min_total_lines']}); the transcript may be garbled")
     all_labels = {lb["label"] for lb in labels}
+    live_mic = live_mic_labels(transcript)
     by_contact: dict[int, set[str]] = {}
     for lb in labels:
         p = proposals.get(lb["label"]) or {}
@@ -1004,7 +1025,8 @@ def auto_confirm_decision(labels: list[dict], proposals: dict[str, dict], *, tra
             blocker = f"{label!r} ({pct}): voice and transcript disagree"
         elif kind == "self":
             support, contra, note = self_evidence(label, self_label=bool(lb.get("self_label")),
-                                                  voice_log=voice_log, system_track=system_track, rule=rule)
+                                                  voice_log=voice_log, system_track=system_track, rule=rule,
+                                                  live_mic=label in live_mic)
             ev = support + [f"note: {n}" for n in note if n not in contra]
             if contra:
                 blocker = f"{label!r} ({pct}) as Matthias is contradicted: {'; '.join(contra)}"
