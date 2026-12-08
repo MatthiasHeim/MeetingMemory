@@ -57,6 +57,24 @@ SEARCH_WINDOW_MIN = 15
 
 SELF_EMAIL = "matthias@lailix.com"
 SELF_NAME = "Matthias Heim"
+LAILIX_DOMAINS = {"lailix.com", "lailix.ch"}
+FIND_PERSON = Path("/Users/Matthias/Repos/Brain/.claude/scripts/find_person.py")
+
+
+def _crm_by_email(email: str) -> Optional[dict]:
+    """The CRM contact on this address (primary or contacts.alt_emails), or None.
+    Used for lailix.com addresses that are not Matthias: mostly Lailix partners
+    (external people) whose calendar name is often just "anna"; Bella resolves
+    to her own contact at Lailix."""
+    try:
+        out = subprocess.run([sys.executable, str(FIND_PERSON), "--email", email, "--json"],
+                             capture_output=True, text=True, timeout=30, check=True).stdout.strip()
+        rows = json.loads(out.splitlines()[-1]) if out else []
+    except Exception as exc:   # CRM down must not block the seed
+        logger.warning("CRM lookup for %s failed: %s", email, exc)
+        return None
+    hits = [r for r in rows if email.casefold() in {e.casefold() for e in (r.get("emails") or [r.get("email") or ""])}]
+    return hits[0] if len(hits) == 1 else None
 
 
 # ── Filename → start-time parsing ─────────────────────────────────────
@@ -389,6 +407,22 @@ def _details_from_event(ev: dict, client_names: list[str]) -> tuple[list[dict], 
                     if verified_self
                     else "duplicate host display name after verified self email"
                 ),
+            })
+            continue
+        if email.rsplit("@", 1)[-1] in LAILIX_DOMAINS:
+            # A Lailix partner, not staff: name and company come from the CRM.
+            contact = _crm_by_email(email)
+            company = contact.get("company") if contact else None   # CRM company as is (Bella: Lailix)
+            row = {"name": contact["name"] if contact else display, "email": email,
+                   "company": company, "role": "participant"}
+            if contact:
+                row["crm_contact_id"] = contact["id"]
+            pdetails.append(row)
+            resolutions.append({
+                "name": row["name"], "method": "crm_email" if contact else "calendar",
+                "confidence": "high" if contact else "medium",
+                "evidence": ("Lailix partner address matched to CRM contact (email/alt_emails)"
+                             if contact else "calendar attendee email (lailix.com partner, not in CRM)"),
             })
             continue
         company = _company_from_email(email, client_names)

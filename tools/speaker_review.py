@@ -85,6 +85,10 @@ logger = logging.getLogger("speaker_review")
 
 SELF_NAME = "Matthias Heim"
 SELF_EMAIL = "matthias@lailix.com"
+# Matthias's own addresses. Any OTHER lailix.com address belongs to a Lailix
+# partner (Anna, Christin, Ainara, ...): an external person who is in the CRM
+# under that address (contacts.alt_emails), never Lailix staff.
+SELF_EMAILS = {SELF_EMAIL, "matthias.heim@lailix.com", "matthias@lailix.ch", "4matthiasheim@gmail.com"}
 BRAIN_REPO = Path("/Users/Matthias/Repos/Brain")
 FIND_PERSON = BRAIN_REPO / ".claude" / "scripts" / "find_person.py"
 FLAG_REEXTRACTION = BRAIN_REPO / ".claude" / "scripts" / "flag_reextraction.py"
@@ -274,7 +278,7 @@ def calendar_attendees(calendar: dict) -> tuple[list[dict], bool]:
             if not isinstance(a, dict) or (a.get("role") or "") == "self":
                 continue
             email = (a.get("email") or "").strip().casefold()
-            if email_domain(email) in SELF_DOMAINS:
+            if email in SELF_EMAILS:
                 continue
             key = email or norm_text(a.get("name"))
             if not key or key in seen:
@@ -606,6 +610,13 @@ def exclude_labels(gemini_dict: dict, labels: set[str], *, now: str, by: str) ->
     return len(cut)
 
 
+def partner_company(company: Optional[str]) -> Optional[str]:
+    """Company of a participant who is not Matthias and not a CRM match: never a
+    guessed "Lailix". Someone on a lailix.com address is usually a partner with
+    an own company; real Lailix people (Bella) come through as CRM contacts."""
+    return None if norm_text(company_base(company)) in {"lailix", "lailix gmbh"} else company
+
+
 def participant_details_for(mapping: list[dict], existing: Optional[list] = None,
                             method: str = "human_confirmed") -> list[dict]:
     """sources.participant_details after confirmation: one row per person.
@@ -632,7 +643,9 @@ def participant_details_for(mapping: list[dict], existing: Optional[list] = None
         seen.add(key)
         if e.get("email"):
             seen_email.add(e["email"].casefold())
-        row = {"name": e["name"], "email": e.get("email"), "company": e.get("company"),
+        row = {"name": e["name"], "email": e.get("email"),
+               # A CRM contact keeps its CRM company (Bella is Lailix); a guessed "Lailix" is dropped.
+               "company": e.get("company") if e["kind"] in ("self", "crm") else partner_company(e.get("company")),
                "role": "self" if e["kind"] == "self" else "participant",
                "confidence": "high", "resolution_method": method}
         if e.get("contact_id"):
@@ -754,6 +767,9 @@ Calendar events around the recording:
 {chr(10).join(people_block) or "(none)"}
 
 ## Rules
+- Only Matthias Heim works for Lailix. An attendee on another lailix.com address (e.g. anna@lailix.com) is a
+  Lailix PARTNER, an external person: match them to their CRM contact above (full name, their own company);
+  never guess company "Lailix" for them (only a CRM contact listed at Lailix, like Bella Heim, is Lailix).
 - kind "self" = Matthias Heim. kind "crm" = one of the CRM contacts above (give its contact_id). kind "new" =
   a real person who is not in the CRM (give the name as said in the meeting, and the company if clear).
   kind "unknown" = you cannot tell. kind "nonparticipant" = speech that is not part of the meeting: a child or
@@ -1380,8 +1396,9 @@ FOLLOWUP_ONLY_SUFFIX = """
 SPEAKERS CONFIRMED BY MATTHIAS (Brain Portal). speaker_attribution.status = human_confirmed:
 the speaker labels in content_text and the JSON are authoritative. Skip the Step 1b writeback.
 This source ALREADY HAS insights from a content-only pass; they are flagged for re-extraction
-under the corrected names. Do NOT insert insights again in Step 2 (only update title/summary if
-they are still the filename stem). Run Steps 3-7 normally (ticket decisions, follow-up draft,
+under the corrected names. Do NOT insert insights again in Step 2. Update title/summary if they
+are still the filename stem, or if metadata.content_only_recovery is set (the content-only pass wrote
+them without names): rewrite them naming the confirmed participants. Run Steps 3-7 normally (ticket decisions, follow-up draft,
 ClientContext, CRM, wiki). If metadata.task_decisions was recorded with attribution_held, run
 Step 5 again WITHOUT --attribution-held: applied decisions are skipped, held ones now apply.
 """
