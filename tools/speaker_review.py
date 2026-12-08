@@ -611,8 +611,9 @@ def exclude_labels(gemini_dict: dict, labels: set[str], *, now: str, by: str) ->
 
 
 def partner_company(company: Optional[str]) -> Optional[str]:
-    """Company of a non-self participant: never Lailix. Someone on a lailix.com
-    address who is not Matthias is a partner with an own company (or none)."""
+    """Company of a participant who is not Matthias and not a CRM match: never a
+    guessed "Lailix". Someone on a lailix.com address is usually a partner with
+    an own company; real Lailix people (Bella) come through as CRM contacts."""
     return None if norm_text(company_base(company)) in {"lailix", "lailix gmbh"} else company
 
 
@@ -643,7 +644,8 @@ def participant_details_for(mapping: list[dict], existing: Optional[list] = None
         if e.get("email"):
             seen_email.add(e["email"].casefold())
         row = {"name": e["name"], "email": e.get("email"),
-               "company": e.get("company") if e["kind"] == "self" else partner_company(e.get("company")),
+               # A CRM contact keeps its CRM company (Bella is Lailix); a guessed "Lailix" is dropped.
+               "company": e.get("company") if e["kind"] in ("self", "crm") else partner_company(e.get("company")),
                "role": "self" if e["kind"] == "self" else "participant",
                "confidence": "high", "resolution_method": method}
         if e.get("contact_id"):
@@ -767,7 +769,7 @@ Calendar events around the recording:
 ## Rules
 - Only Matthias Heim works for Lailix. An attendee on another lailix.com address (e.g. anna@lailix.com) is a
   Lailix PARTNER, an external person: match them to their CRM contact above (full name, their own company);
-  never give company "Lailix" to anyone but Matthias.
+  never guess company "Lailix" for them (only a CRM contact listed at Lailix, like Bella Heim, is Lailix).
 - kind "self" = Matthias Heim. kind "crm" = one of the CRM contacts above (give its contact_id). kind "new" =
   a real person who is not in the CRM (give the name as said in the meeting, and the company if clear).
   kind "unknown" = you cannot tell. kind "nonparticipant" = speech that is not part of the meeting: a child or

@@ -63,8 +63,9 @@ FIND_PERSON = Path("/Users/Matthias/Repos/Brain/.claude/scripts/find_person.py")
 
 def _crm_by_email(email: str) -> Optional[dict]:
     """The CRM contact on this address (primary or contacts.alt_emails), or None.
-    Used for lailix.com addresses that are not Matthias: those are Lailix
-    partners (external people), whose calendar name is often just "anna"."""
+    Used for lailix.com addresses that are not Matthias: mostly Lailix partners
+    (external people) whose calendar name is often just "anna"; Bella resolves
+    to her own contact at Lailix."""
     try:
         out = subprocess.run([sys.executable, str(FIND_PERSON), "--email", email, "--json"],
                              capture_output=True, text=True, timeout=30, check=True).stdout.strip()
@@ -411,7 +412,7 @@ def _details_from_event(ev: dict, client_names: list[str]) -> tuple[list[dict], 
         if email.rsplit("@", 1)[-1] in LAILIX_DOMAINS:
             # A Lailix partner, not staff: name and company come from the CRM.
             contact = _crm_by_email(email)
-            company = contact.get("company") if contact and (contact.get("company") or "").casefold() != "lailix" else None
+            company = contact.get("company") if contact else None   # CRM company as is (Bella: Lailix)
             row = {"name": contact["name"] if contact else display, "email": email,
                    "company": company, "role": "participant"}
             if contact:

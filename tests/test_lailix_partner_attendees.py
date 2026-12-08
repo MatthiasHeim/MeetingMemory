@@ -78,3 +78,18 @@ def test_calendar_seed_partner_not_in_crm_keeps_name_without_lailix(monkeypatch)
     details, _, _ = cr._details_from_event(CAL_1601["candidates"][0], client_names=[])
     anna = [d for d in details if d.get("email") == "anna@lailix.com"][0]
     assert anna["name"] == "anna" and anna["company"] is None
+
+
+def test_crm_contact_at_lailix_keeps_its_company():
+    rows = participant_details_for([
+        {"kind": "crm", "label": "Bella", "name": "Bella Heim", "company": "Lailix", "email": "bella@lailix.com",
+         "contact_id": 280}])
+    assert rows[0]["company"] == "Lailix"
+
+
+def test_calendar_seed_bella_resolves_to_lailix(monkeypatch):
+    bella = {"id": 280, "name": "Bella Heim", "company": "Lailix", "emails": ["bella@lailix.com"]}
+    monkeypatch.setattr(cr, "_crm_by_email", lambda e: bella)
+    ev = {"attendees": [{"email": "matthias@lailix.com"}, {"displayName": "bella", "email": "bella@lailix.com"}]}
+    details, _, _ = cr._details_from_event(ev, client_names=[])
+    assert [(d["name"], d["company"]) for d in details if d["role"] == "participant"] == [("Bella Heim", "Lailix")]
