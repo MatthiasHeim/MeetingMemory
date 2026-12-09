@@ -7,7 +7,9 @@ holds the screenshots and ``manifest.json``. Three ways in:
   Screenshot button (``screencapture -i``, so a region or, with Space, a window);
 * the menu bar: "Screenshot zur Aufnahme";
 * ordinary macOS screenshots (Cmd+Shift+3/4/5) taken while the recording ran:
-  the watcher copies them in from the screenshot folder when it transcribes.
+  the watcher copies them in from the screenshot folder when it transcribes;
+* images copied to the clipboard while the recording runs (screenshot shortcuts
+  set to "copy to clipboard"): the recorder saves them as they arrive.
 
 The watcher adds a short description to each screenshot and stores the bundle
 under ``attachments`` in the transcript JSON. ``transcript_text`` appends a
@@ -19,6 +21,7 @@ apply_speaker_resolution all build content_text through ``transcript_text``.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -251,6 +254,104 @@ def collect_system_screenshots(stem: str, start_epoch: float, end_epoch: float, 
         added.append(add_screenshot(stem, dest.name, at, origin="system", original_name=path.name,
                                     recordings_root=recordings_root))
     return added
+
+
+# ---- clipboard ---------------------------------------------------------------------
+
+def save_clipboard_image(stem: str, data: bytes, at_seconds: float, *, suffix: str = ".png",
+                         recordings_root: str | Path | None = None) -> Optional[dict]:
+    """Store an image taken from the clipboard during the recording.
+
+    The same image copied twice (or re-read after a clipboard change that kept
+    it) is saved once: items carry the image's sha256.
+    """
+    if not data:
+        return None
+    digest = hashlib.sha256(data).hexdigest()
+    suffix = suffix if suffix.lower() in IMAGE_SUFFIXES else ".png"
+    with _LOCK:
+        known = {item.get("sha256") for item in load_manifest(stem, recordings_root)["items"]}
+    if digest in known:
+        return None
+    dest_dir = attachment_dir(stem, recordings_root)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    base = f"shot-{format_timestamp(at_seconds).replace(':', '-')}-clipboard"
+    dest = dest_dir / f"{base}{suffix}"
+    n = 2
+    while dest.exists():
+        dest = dest_dir / f"{base}-{n}{suffix}"
+        n += 1
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    tmp.write_bytes(data)
+    os.replace(tmp, dest)
+    item = add_screenshot(stem, dest.name, at_seconds, origin="clipboard", recordings_root=recordings_root)
+    with _LOCK:
+        manifest = load_manifest(stem, recordings_root)
+        for entry in manifest["items"]:
+            if entry.get("id") == item["id"]:
+                entry["sha256"] = digest
+                item["sha256"] = digest
+        _save_manifest(stem, manifest, recordings_root)
+    return item
+
+
+class ClipboardImageWatcher:
+    """Reports images that arrive on the clipboard after ``start()``.
+
+    ``read`` returns ``(change_count, image_bytes_or_None, suffix)``; macOS bumps
+    the change count on every copy, so polling it is cheap. Whatever was on the
+    clipboard when the recording started is never reported.
+    """
+
+    # A screenshot can bump the change count a moment before its image data is
+    # readable, so a change without an image is re-read on the next few polls.
+    RETRIES = 3
+
+    def __init__(self, read: Callable[[bool], tuple[int, Optional[bytes], str]]):
+        self._read = read
+        self._last: Optional[int] = None
+        self._retries = 0
+
+    def start(self) -> None:
+        self._last = self._read(False)[0]
+        self._retries = 0
+
+    def poll(self) -> Optional[tuple[bytes, str]]:
+        if self._last is None:
+            return None
+        count = self._read(False)[0]
+        if count != self._last:
+            self._last = count
+            self._retries = self.RETRIES
+        if self._retries <= 0:
+            return None
+        self._retries -= 1
+        _, data, suffix = self._read(True)
+        if not data:
+            return None
+        self._retries = 0
+        return data, suffix
+
+
+def read_macos_clipboard(with_data: bool) -> tuple[int, Optional[bytes], str]:
+    """NSPasteboard reader for ClipboardImageWatcher: PNG as is, TIFF converted to PNG."""
+    from AppKit import NSBitmapImageRep, NSPasteboard  # PyObjC, present with rumps
+
+    board = NSPasteboard.generalPasteboard()
+    count = int(board.changeCount())
+    if not with_data:
+        return count, None, ""
+    png = board.dataForType_("public.png")
+    if png is not None:
+        return count, bytes(png), ".png"
+    tiff = board.dataForType_("public.tiff")
+    if tiff is None:
+        return count, None, ""
+    rep = NSBitmapImageRep.imageRepWithData_(tiff)
+    if rep is None:
+        return count, None, ""
+    converted = rep.representationUsingType_properties_(4, {})  # NSBitmapImageFileTypePNG
+    return count, (bytes(converted) if converted is not None else None), ".png"
 
 
 # ---- bundle and transcript text ----------------------------------------------------

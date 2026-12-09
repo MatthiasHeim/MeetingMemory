@@ -169,3 +169,128 @@ def test_recorder_note_uses_the_live_offset_and_refuses_other_recordings(root):
     app.recorder.is_recording = False
     with pytest.raises(RuntimeError):
         app._add_note(STEM, "after stop")
+
+
+# ---- clipboard screenshots -------------------------------------------------------
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"x" * 64
+
+
+class _Board:
+    """Fake pasteboard: every copy bumps the change count like NSPasteboard."""
+
+    def __init__(self, data=None):
+        self.count, self.data, self.reads = 1, data, 0
+
+    def copy(self, data):
+        self.count += 1
+        self.data = data
+
+    def read(self, with_data):
+        if with_data:
+            self.reads += 1
+            return self.count, self.data, ".png"
+        return self.count, None, ""
+
+
+def test_clipboard_image_saved_once_with_time_and_origin(root):
+    item = ma.save_clipboard_image(STEM, PNG, 125.4, recordings_root=root)
+    assert item["origin"] == "clipboard" and item["kind"] == "screenshot" and item["at_seconds"] == 125.4
+    path = ma.attachment_dir(STEM, root) / item["file"]
+    assert path.read_bytes() == PNG and item["file"] == "shot-02-05-clipboard.png"
+    assert ma.save_clipboard_image(STEM, PNG, 130, recordings_root=root) is None  # same image again
+    other = ma.save_clipboard_image(STEM, PNG + b"y", 125.2, recordings_root=root)
+    assert other["file"] == "shot-02-05-clipboard-2.png"
+    assert ma.counts(STEM, root) == (0, 2)
+    assert ma.save_clipboard_image(STEM, b"", 1, recordings_root=root) is None
+    assert not list(ma.attachment_dir(STEM, root).glob("*.part"))
+
+
+def test_watcher_ignores_what_was_there_before_and_text_copies():
+    board = _Board(PNG)
+    watcher = ma.ClipboardImageWatcher(board.read)
+    assert watcher.poll() is None  # not started
+    watcher.start()
+    assert watcher.poll() is None and board.reads == 0  # pre-existing image never reported
+    board.copy(None)  # text copy: re-read a few times, then left alone
+    assert [watcher.poll() for _ in range(5)] == [None] * 5
+    assert board.reads == ma.ClipboardImageWatcher.RETRIES
+    board.copy(PNG + b"new")
+    assert watcher.poll() == (PNG + b"new", ".png")
+    assert watcher.poll() is None  # unchanged clipboard is not re-read
+    assert board.reads == ma.ClipboardImageWatcher.RETRIES + 1
+
+
+def test_watcher_catches_an_image_that_arrives_after_the_change_count():
+    board = _Board()
+    watcher = ma.ClipboardImageWatcher(board.read)
+    watcher.start()
+    board.copy(None)  # count bumped, data not ready yet
+    assert watcher.poll() is None
+    board.data = PNG  # data lands without a further count change
+    assert watcher.poll() == (PNG, ".png")
+    assert watcher.poll() is None
+
+
+class _Timer:
+    def __init__(self, callback, interval):
+        self.callback, self.interval, self.running = callback, interval, False
+
+    def start(self):
+        self.running = True
+
+    def stop(self):
+        self.running = False
+
+
+def _clip_app(root):
+    import meeting_recorder
+
+    app = _app(root)
+    app._start_sidecar_worker = lambda name, target: target()
+    for name in ("_start_clipboard_watch", "_stop_clipboard_watch", "_poll_clipboard"):
+        setattr(app, name, getattr(meeting_recorder.MeetingRecorderApp, name).__get__(app))
+    return app
+
+
+def test_recorder_saves_clipboard_screenshots_only_while_recording(root):
+    pytest.importorskip("rumps")
+    board = _Board(PNG)
+    app = _clip_app(root)
+    app._start_clipboard_watch(reader=board.read, timer_factory=_Timer)
+    timer = app._clipboard_timer
+    assert timer.running and timer.interval == 1
+    app._poll_clipboard()
+    assert ma.counts(STEM, root) == (0, 0)  # image from before the recording
+    board.copy(PNG + b"shot1")
+    app._poll_clipboard()
+    items = ma.load_manifest(STEM, root)["items"]
+    assert len(items) == 1 and items[0]["origin"] == "clipboard" and 89 <= items[0]["at_seconds"] <= 92
+    app._stop_clipboard_watch()
+    assert not timer.running and app._clipboard_watcher is None
+    board.copy(PNG + b"after")
+    app._poll_clipboard()
+    assert ma.counts(STEM, root) == (0, 1)
+
+
+def test_recorder_clipboard_poll_does_nothing_after_recording_stopped(root):
+    pytest.importorskip("rumps")
+    board = _Board()
+    app = _clip_app(root)
+    app._start_clipboard_watch(reader=board.read, timer_factory=_Timer)
+    app.recorder.is_recording = False
+    board.copy(PNG)
+    app._poll_clipboard()
+    assert ma.counts(STEM, root) == (0, 0)
+
+
+def test_recorder_survives_a_broken_clipboard_reader(root):
+    pytest.importorskip("rumps")
+    app = _clip_app(root)
+
+    def broken(_with_data):
+        raise RuntimeError("no pasteboard")
+
+    app._start_clipboard_watch(reader=broken, timer_factory=_Timer)
+    assert app._clipboard_watcher is None
+    app._poll_clipboard()  # no exception

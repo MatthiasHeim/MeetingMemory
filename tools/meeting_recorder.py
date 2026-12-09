@@ -1333,6 +1333,7 @@ class MeetingRecorderApp(rumps.App):
         sender.title = "Stop Recording"
         self._set_prompt_mark_available(True)
         self._set_modal_menu_enabled(False)
+        self._start_clipboard_watch()
         try:
             rumps.notification(
                 title="MeetingRecorder",
@@ -1626,6 +1627,7 @@ class MeetingRecorderApp(rumps.App):
                 session.stop()
             except Exception as exc:
                 print(f"Live sidecar stop failed: {exc}", file=sys.stderr)
+        self._stop_clipboard_watch()
         output_file = self.recorder.stop()
         panel = getattr(self, "_recorder_panel", None)
         if panel is not None and hasattr(panel, "set_attachment_callbacks"):
@@ -1776,6 +1778,66 @@ class MeetingRecorderApp(rumps.App):
         )
         if result.returncode != 0:
             raise RuntimeError(result.stderr.strip() or "pbcopy failed")
+
+    # ---- clipboard screenshots ---------------------------------------------------
+
+    def _start_clipboard_watch(self, reader=None, timer_factory=None) -> None:
+        """Save images copied during the recording (Cmd+Shift+3/4 set to clipboard)."""
+        self._stop_clipboard_watch()
+        try:
+            watcher = meeting_attachments.ClipboardImageWatcher(
+                reader or meeting_attachments.read_macos_clipboard)
+            watcher.start()
+            self._clipboard_watcher = watcher
+            timer = (timer_factory or rumps.Timer)(self._poll_clipboard, 1)
+            timer.start()
+            self._clipboard_timer = timer
+        except Exception as exc:
+            self._clipboard_watcher = None
+            print(f"Clipboard screenshot watch unavailable: {exc}", file=sys.stderr)
+
+    def _stop_clipboard_watch(self) -> None:
+        timer = getattr(self, "_clipboard_timer", None)
+        if timer is not None:
+            try:
+                timer.stop()
+            except Exception:
+                pass
+        self._clipboard_timer = None
+        self._clipboard_watcher = None
+
+    def _poll_clipboard(self, _timer=None) -> None:
+        watcher = getattr(self, "_clipboard_watcher", None)
+        stem = getattr(self, "_recording_stem", None)
+        at = self._recording_offset(stem)
+        if watcher is None or at is None:
+            return
+        try:
+            found = watcher.poll()
+        except Exception as exc:
+            print(f"Clipboard read failed: {exc}", file=sys.stderr)
+            return
+        if not found:
+            return
+        data, suffix = found
+        root = self.recordings_dir
+
+        def save() -> None:
+            try:
+                item = meeting_attachments.save_clipboard_image(
+                    stem, data, at, suffix=suffix, recordings_root=root)
+            except Exception as exc:
+                notice = f"Screenshot aus der Zwischenablage fehlgeschlagen: {exc}"
+            else:
+                if item is None:
+                    return
+                notice = f"Screenshot aus der Zwischenablage bei {format_timestamp(at)} gespeichert."
+            panel = getattr(self, "_recorder_panel", None)
+            if panel is not None and hasattr(panel, "attachment_saved"):
+                panel.attachment_saved(notice)
+            self._refresh_attachment_count(stem)
+
+        self._start_sidecar_worker(name="meeting-clipboard-shot", target=save)
 
     def _start_sidecar_worker(self, *, name: str, target) -> None:
         """Run completed-transcript work off the rumps and audio callback paths."""
