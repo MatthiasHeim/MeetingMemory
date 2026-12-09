@@ -8,6 +8,8 @@
         <string>/Users/Matthias/Repos/MeetingMemory/venv/bin/python</string>
         <string>/Users/Matthias/Repos/MeetingMemory/tools/prune_recordings.py</string>
         <string>--days</string><string>7</string>
+		<string>--mp3-days</string>
+		<string>90</string>
     </array>
     <key>WorkingDirectory</key><string>/Users/Matthias/Repos/MeetingMemory</string>
     <key>StartCalendarInterval</key>
