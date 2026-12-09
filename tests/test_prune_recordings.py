@@ -65,3 +65,60 @@ def test_tiny_mp3_counts_as_missing(tmp_path):
     (root / "Transcripts" / f"{wav.stem}.mp3").write_bytes(b"x")
     prune_recordings.prune(root, 7, dry_run=False)
     assert wav.exists()
+
+
+def _mp3_setup(root, stem, js=True, hold=None):
+    for d in ("Recordings", "Transcripts"):
+        (root / d).mkdir(parents=True, exist_ok=True)
+    mp3 = root / "Transcripts" / f"{stem}.mp3"
+    mp3.write_bytes(BIG_MP3)
+    if js:
+        (root / "Transcripts" / f"{stem}.json").write_text("{}")
+    if hold == "wav":
+        (root / "Recordings" / f"{stem}.wav.hold").write_text("")
+    elif hold == "mp3":
+        (root / "Transcripts" / f"{stem}.mp3.hold").write_text("")
+    return mp3
+
+
+def test_mp3_older_than_window_is_deleted_transcript_kept(tmp_path):
+    mp3 = _mp3_setup(tmp_path, "2026-01-05_10-00-00")
+    now = time.mktime((2026, 6, 1, 0, 0, 0, 0, 0, -1))
+    recs = prune_recordings.prune_mp3(tmp_path, 90, dry_run=False, now=now)
+    assert not mp3.exists()
+    assert (tmp_path / "Transcripts" / "2026-01-05_10-00-00.json").exists()
+    assert recs[0]["deleted"] and recs[0]["action"] == "prune_mp3"
+
+
+def test_mp3_age_comes_from_stem_not_mtime(tmp_path):
+    # Freshly rewritten (mtime = now) but recorded 200 days ago: still deleted.
+    mp3 = _mp3_setup(tmp_path, "2026-01-05_10-00-00")
+    now = time.mktime((2026, 7, 24, 0, 0, 0, 0, 0, -1))
+    prune_recordings.prune_mp3(tmp_path, 90, dry_run=False, now=now)
+    assert not mp3.exists()
+
+
+def test_mp3_kept_when_recent_held_untranscribed_or_dry_run(tmp_path):
+    now = time.mktime((2026, 6, 1, 0, 0, 0, 0, 0, -1))
+    cases = {
+        "too_recent": dict(stem="2026-05-20_10-00-00"),
+        "no_transcript_json": dict(stem="2026-01-06_10-00-00", js=False),
+        "hold_marker": dict(stem="2026-01-07_10-00-00", hold="wav"),
+    }
+    for reason, kw in cases.items():
+        stem = kw.pop("stem")
+        mp3 = _mp3_setup(tmp_path, stem, **kw)
+        rec = [r for r in prune_recordings.prune_mp3(tmp_path, 90, dry_run=False, now=now) if stem in r["path"]]
+        assert mp3.exists(), reason
+        assert rec[0]["reason"] == reason
+    held = _mp3_setup(tmp_path, "2026-01-08_10-00-00", hold="mp3")
+    dry = _mp3_setup(tmp_path, "2026-01-09_10-00-00")
+    recs = {r["path"]: r for r in prune_recordings.prune_mp3(tmp_path, 90, dry_run=True, now=now)}
+    assert held.exists() and recs[str(held)]["reason"] == "hold_marker"
+    assert dry.exists() and recs[str(dry)]["reason"] == "dry_run"
+
+
+def test_wav_only_run_never_touches_mp3(tmp_path):
+    root, wav, mic, _ = _setup(tmp_path, stem="2025-01-01_10-00-00")
+    prune_recordings.prune(root, 7, dry_run=False)
+    assert (root / "Transcripts" / "2025-01-01_10-00-00.mp3").exists()

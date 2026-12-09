@@ -146,7 +146,7 @@ Claude trigger fired: PID=…
 ## Disk retention
 
 Raw WAV captures (~1 GB/hour) are only needed until the pipeline has produced
-`Transcripts/<stem>.mp3` (loudness-normalised, kept long-term) and
+`Transcripts/<stem>.mp3` (loudness-normalised, kept 90 days, see below) and
 `Transcripts/<stem>.json`. `tools/prune_recordings.py` deletes
 `Recordings/<stem>.wav` and the raw tracks in `CaptureArchive/<stem>/` once both
 exist and the WAV is older than `audio.wav_retention_days` (default 7). A
@@ -156,6 +156,13 @@ touched. It runs after every recording (from `meeting_recorder.py`) and daily at
 `logs/capture-housekeeping.log` (recorder-triggered) and
 `~/Library/Logs/MeetingRecorder/prune_recordings.log` (launchd; a log path under
 `~/Documents` makes launchd fail with EX_CONFIG 78). Preview with `--dry-run`.
+
+The MP3 itself is kept for 90 days (retention rule of 02.10.2026, LAI-801; the
+transcript JSON stays). Only the daily launchd job passes `--mp3-days 90`; the
+recorder-triggered run never deletes MP3s. Age comes from the recording date in
+the stem, not the file mtime. An MP3 without `Transcripts/<stem>.json` is never
+deleted, and `Recordings/<stem>.wav.hold` or `Transcripts/<stem>.mp3.hold` keeps
+it indefinitely.
 
 ## Tests
 
