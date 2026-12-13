@@ -2,7 +2,16 @@
 # https://docs.github.com/en/actions/tutorials/build-and-test-code/python
 name: noScribe
 
-on: [push, pull_request]
+# Branch pushes are covered by their pull_request run; main runs on merge.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A newer push to the same branch cancels the run still going (macOS minutes cost 10x Linux).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   pytest:
@@ -13,7 +22,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13"]
+        # Production (launchd, venv/) runs 3.13; a second version doubled the macOS minutes.
+        python-version: ["3.13"]
 
     steps:
       - uses: actions/checkout@v5
